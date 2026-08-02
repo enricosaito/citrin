@@ -32,7 +32,7 @@ export function TodayStamp({ serverToday }: { serverToday: DayKey }) {
           DAY {String(dayOfMonth).padStart(2, "0")} / {daysInMonth}
         </p>
         <div
-          className="h-px w-24 overflow-hidden bg-border"
+          className="h-px w-24 overflow-hidden bg-border lg:w-40"
           role="progressbar"
           aria-valuemin={0}
           aria-valuemax={daysInMonth}

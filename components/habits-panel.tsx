@@ -152,60 +152,35 @@ export function HabitsPanel({
   const error = loadError ?? actionError
 
   return (
-    <div className="flex flex-col gap-8">
-      <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-col gap-2">
         <HabitComposer onCreate={onCreate} />
+
         {error ? (
           <p role="alert" className="text-xs text-destructive">
             {error}
           </p>
         ) : null}
-      </div>
 
-      <CategoryBoard groups={groups} />
-
-      {views.length === 0 ? (
-        <Card className="gap-0 py-0">
-          <p className="px-6 py-14 text-center text-sm text-muted-foreground">
+        {views.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
             No habits yet. Start sharpening.
           </p>
-        </Card>
-      ) : (
-        <Card className="gap-0 overflow-hidden py-0">
-          {groups
-            .filter((group) => group.items.length > 0)
-            .map((group, index) => (
-              <section
-                key={group.category}
-                className={cn(index > 0 && "border-t border-border")}
-              >
-                <header className="flex items-center gap-2 bg-foreground/[0.02] px-4 py-2">
-                  <span
-                    aria-hidden
-                    className="size-1.5 rotate-45"
-                    style={{
-                      backgroundColor: CATEGORY_META[group.category].color,
-                    }}
-                  />
-                  <span className="font-mono text-[0.6rem] tracking-[0.22em] text-muted-foreground uppercase">
-                    {CATEGORY_META[group.category].label}
-                  </span>
-                </header>
+        ) : null}
+      </div>
 
-                <div className="divide-y divide-border border-t border-border">
-                  {group.items.map((view) => (
-                    <HabitItem
-                      key={view.id}
-                      habit={view}
-                      onToggle={onToggle}
-                      onDelete={onDelete}
-                    />
-                  ))}
-                </div>
-              </section>
-            ))}
-        </Card>
-      )}
+      {/* The four pillars, side by side — one column each, habits stacked. */}
+      <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {groups.map((group) => (
+          <CategoryColumn
+            key={group.category}
+            category={group.category}
+            items={group.items}
+            onToggle={onToggle}
+            onDelete={onDelete}
+          />
+        ))}
+      </div>
     </div>
   )
 }
@@ -234,28 +209,34 @@ function HabitComposer({
   }
 
   return (
-    <form onSubmit={handleSubmit} className="flex flex-col gap-2">
-      <div className="flex items-center gap-2">
-        <Input
-          value={value}
-          onChange={(event) => setValue(event.target.value)}
-          placeholder="Define a habit…"
-          aria-label="New habit"
-          autoComplete="off"
-          maxLength={120}
-          className="h-10 flex-1 rounded-lg border-border bg-card/60 px-3.5 transition-colors hover:border-foreground/20 dark:bg-card/60"
-        />
-        <Button
-          type="submit"
-          disabled={!value.trim()}
-          className="h-10 px-4 transition-colors"
-        >
-          <Plus data-icon="inline-start" />
-          Add
-        </Button>
-      </div>
+    <form
+      onSubmit={handleSubmit}
+      className="flex w-full max-w-3xl flex-col gap-2 md:flex-row md:items-center"
+    >
+      <Input
+        value={value}
+        onChange={(event) => setValue(event.target.value)}
+        placeholder="Define a habit…"
+        aria-label="New habit"
+        autoComplete="off"
+        maxLength={120}
+        className="h-10 rounded-lg border-border bg-card/60 px-3.5 transition-colors hover:border-foreground/20 md:flex-1 dark:bg-card/60"
+      />
 
-      <CategoryPicker value={category} onChange={setCategory} />
+      <CategoryPicker
+        value={category}
+        onChange={setCategory}
+        className="md:w-[19rem]"
+      />
+
+      <Button
+        type="submit"
+        disabled={!value.trim()}
+        className="h-10 shrink-0 px-4 transition-colors"
+      >
+        <Plus data-icon="inline-start" />
+        Add
+      </Button>
     </form>
   )
 }
@@ -263,15 +244,20 @@ function HabitComposer({
 function CategoryPicker({
   value,
   onChange,
+  className,
 }: {
   value: HabitCategory
   onChange: (category: HabitCategory) => void
+  className?: string
 }) {
   return (
     <div
       role="radiogroup"
       aria-label="Habit category"
-      className="grid grid-cols-4 gap-1 rounded-lg border border-border bg-card/40 p-1"
+      className={cn(
+        "grid h-10 grid-cols-4 gap-1 rounded-lg border border-border bg-card/40 p-1",
+        className
+      )}
     >
       {HABIT_CATEGORIES.map((category) => {
         const meta = CATEGORY_META[category]
@@ -294,7 +280,7 @@ function CategoryPicker({
                 : undefined
             }
             className={cn(
-              "rounded-md px-2 py-1.5 font-mono text-[0.6rem] tracking-[0.18em] uppercase transition-colors",
+              "rounded-md px-2 font-mono text-[0.6rem] tracking-[0.18em] uppercase transition-colors",
               active
                 ? "text-foreground"
                 : "text-muted-foreground hover:text-foreground"
@@ -309,68 +295,78 @@ function CategoryPicker({
 }
 
 /* -------------------------------------------------------------------------- */
-/*                               Category board                               */
+/*                              Category column                               */
 /* -------------------------------------------------------------------------- */
 
-function CategoryBoard({
-  groups,
+function CategoryColumn({
+  category,
+  items,
+  onToggle,
+  onDelete,
 }: {
-  groups: { category: HabitCategory; items: HabitView[] }[]
+  category: HabitCategory
+  items: HabitView[]
+  onToggle: (id: string) => void
+  onDelete: (id: string) => void
 }) {
+  const meta = CATEGORY_META[category]
+  const done = items.filter((item) => item.doneToday).length
+  const ratio = items.length === 0 ? 0 : done / items.length
+
   return (
-    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-      {groups.map(({ category, items }) => {
-        const meta = CATEGORY_META[category]
-        const done = items.filter((item) => item.doneToday).length
-        const ratio = items.length === 0 ? 0 : done / items.length
-
-        return (
-          <div
-            key={category}
-            className="flex flex-col gap-2.5 rounded-lg border border-border bg-card/40 p-3"
-          >
-            <div className="flex items-center gap-1.5">
-              <span
-                aria-hidden
-                className="size-1.5 rotate-45"
-                style={{ backgroundColor: meta.color }}
-              />
-              <span className="font-mono text-[0.6rem] tracking-[0.2em] text-muted-foreground uppercase">
-                {meta.label}
-              </span>
-            </div>
-
-            {items.length === 0 ? (
-              <p className="font-mono text-xs text-muted-foreground/50">—</p>
-            ) : (
-              <p className="font-heading text-xl leading-none tabular-nums">
-                {done}
-                <span className="text-sm text-muted-foreground">
-                  /{items.length}
-                </span>
-              </p>
-            )}
-
-            <div
-              className="h-px overflow-hidden bg-border"
-              role="progressbar"
-              aria-valuemin={0}
-              aria-valuemax={items.length}
-              aria-valuenow={done}
-              aria-label={`${meta.label} habits completed today`}
-            >
-              <div
-                className="h-full transition-[width] duration-500 ease-out"
-                style={{
-                  width: `${ratio * 100}%`,
-                  backgroundColor: meta.color,
-                }}
-              />
-            </div>
+    <Card className="gap-0 overflow-hidden py-0">
+      <header className="flex flex-col gap-2.5 bg-foreground/[0.02] px-3.5 py-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span
+              aria-hidden
+              className="size-1.5 shrink-0 rotate-45"
+              style={{ backgroundColor: meta.color }}
+            />
+            <span className="truncate font-mono text-[0.6rem] tracking-[0.22em] text-muted-foreground uppercase">
+              {meta.label}
+            </span>
           </div>
-        )
-      })}
-    </div>
+
+          {items.length > 0 ? (
+            <span className="shrink-0 font-mono text-[0.7rem] text-muted-foreground tabular-nums">
+              <span className="text-foreground">{done}</span>/{items.length}
+            </span>
+          ) : null}
+        </div>
+
+        <div
+          className="h-px overflow-hidden bg-border"
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={items.length}
+          aria-valuenow={done}
+          aria-label={`${meta.label} habits completed today`}
+        >
+          <div
+            className="h-full transition-[width] duration-500 ease-out"
+            style={{ width: `${ratio * 100}%`, backgroundColor: meta.color }}
+          />
+        </div>
+      </header>
+
+      <div className="divide-y divide-border border-t border-border">
+        {items.length === 0 ? (
+          <p className="px-3.5 py-10 text-center font-mono text-[0.65rem] tracking-wider text-muted-foreground/50 lowercase">
+            {meta.blurb}
+          </p>
+        ) : (
+          items.map((view) => (
+            <HabitItem
+              key={view.id}
+              habit={view}
+              onToggle={onToggle}
+              onDelete={onDelete}
+            />
+          ))
+        )}
+      </div>
+    </Card>
   )
 }
 
@@ -394,11 +390,11 @@ function HabitItem({
   return (
     <div
       className={cn(
-        "group/habit px-4 py-3.5 transition-colors hover:bg-foreground/[0.025]",
+        "group/habit px-3.5 py-3 transition-colors hover:bg-foreground/[0.025]",
         pending && "opacity-60"
       )}
     >
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-2.5">
         <Checkbox
           checked={habit.doneToday}
           disabled={pending}
@@ -407,7 +403,7 @@ function HabitItem({
           // The checkbox paints itself with --primary; rebinding it here tints
           // the tick to the habit's category without forking the component.
           style={{ "--primary": color } as React.CSSProperties}
-          className="size-[1.125rem] rounded-[5px] transition-colors"
+          className="size-[1.125rem] shrink-0 rounded-[5px] transition-colors"
         />
 
         <span
@@ -432,24 +428,24 @@ function HabitItem({
 
         <Button
           variant="ghost"
-          size="icon-sm"
+          size="icon-xs"
           disabled={pending}
           aria-label={`Delete ${habit.name}`}
           onClick={() => onDelete(habit.id)}
-          className="-mr-1 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/habit:opacity-100 hover:text-destructive focus-visible:opacity-100 max-sm:opacity-100"
+          className="-mr-1 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/habit:opacity-100 hover:text-destructive focus-visible:opacity-100 max-lg:opacity-100"
         >
           <Trash2 />
         </Button>
       </div>
 
-      <div className="mt-3 flex items-center gap-3 pl-[1.875rem]">
+      <div className="mt-2.5 flex items-end gap-2">
         <MonthGraph
           cells={habit.cells}
           color={color}
           label={`${habit.name}: ${habit.monthDone} of ${habit.monthTracked} days completed this month`}
           className="min-w-0 flex-1"
         />
-        <span className="w-12 shrink-0 text-right font-mono text-[0.65rem] text-muted-foreground tabular-nums">
+        <span className="shrink-0 font-mono text-[0.6rem] leading-none text-muted-foreground tabular-nums">
           {habit.monthDone}/{habit.monthTracked}
         </span>
       </div>

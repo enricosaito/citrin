@@ -22,7 +22,8 @@ export function MonthGraph({
     <div
       role="img"
       aria-label={label}
-      className={cn("grid gap-[3px]", className)}
+      // A tight gap keeps the cells readable when four columns share the width.
+      className={cn("grid gap-[2px]", className)}
       style={{
         gridTemplateColumns: `repeat(${cells.length}, minmax(0, 1fr))`,
       }}
