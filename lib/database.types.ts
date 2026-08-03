@@ -14,6 +14,12 @@ export type Database = {
           user_id: string
           name: string
           category: HabitCategory
+          /** At most one per category per user; enforced by a partial index. */
+          is_keystone: boolean
+          /** Required for keystones, optional otherwise. */
+          reason: string | null
+          /** Repetitions a day that count as done. */
+          target_count: number
           created_at: string
           completed_today: boolean
           streak_count: number
@@ -25,6 +31,9 @@ export type Database = {
           user_id?: string
           name: string
           category?: HabitCategory
+          is_keystone?: boolean
+          reason?: string | null
+          target_count?: number
           created_at?: string
           completed_today?: boolean
           streak_count?: number
@@ -35,6 +44,9 @@ export type Database = {
           user_id?: string
           name?: string
           category?: HabitCategory
+          is_keystone?: boolean
+          reason?: string | null
+          target_count?: number
           created_at?: string
           completed_today?: boolean
           streak_count?: number
@@ -48,6 +60,8 @@ export type Database = {
           user_id: string
           /** `YYYY-MM-DD`, already resolved in the user's local timezone. */
           day: string
+          /** Repetitions logged that day. A zero is an absent row. */
+          completed_count: number
           created_at: string
         }
         Insert: {
@@ -55,12 +69,14 @@ export type Database = {
           /** Defaults to auth.uid() in Postgres. */
           user_id?: string
           day: string
+          completed_count?: number
           created_at?: string
         }
         Update: {
           habit_id?: string
           user_id?: string
           day?: string
+          completed_count?: number
           created_at?: string
         }
         Relationships: [

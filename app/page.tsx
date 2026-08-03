@@ -1,8 +1,7 @@
 import { AppShell } from "@/components/app-shell"
-import { HabitsPanel, type CompletionMap } from "@/components/habits-panel"
-import { TodayStamp } from "@/components/today-stamp"
+import { HabitsPanel } from "@/components/habits-panel"
 import { requireUser } from "@/lib/auth"
-import { HISTORY_WINDOW_DAYS, shiftDay } from "@/lib/habits"
+import { HISTORY_WINDOW_DAYS, shiftDay, type CompletionMap } from "@/lib/habits"
 import { createClient } from "@/lib/supabaseServer"
 
 export default async function Page() {
@@ -13,7 +12,14 @@ export default async function Page() {
   // client corrects to the local day once it hydrates.
   const serverToday = new Date().toISOString().slice(0, 10)
 
-  // RLS scopes both of these to the signed-in user; no user_id filter needed.
+  /*
+   * Two queries for the whole page, whatever the habit count — the score, the
+   * streaks and every month graph are folds over this same data. Fetching
+   * per-habit history, or asking the database for the score separately, would
+   * be the N+1 this avoids.
+   *
+   * RLS scopes both of these to the signed-in user; no user_id filter needed.
+   */
   const [habitsResult, completionsResult] = await Promise.all([
     supabase
       .from("habits")
@@ -21,21 +27,19 @@ export default async function Page() {
       .order("created_at", { ascending: true }),
     supabase
       .from("habit_completions")
-      .select("habit_id, day")
+      .select("habit_id, day, completed_count")
       .gte("day", shiftDay(serverToday, -HISTORY_WINDOW_DAYS)),
   ])
 
   const completions: CompletionMap = {}
   for (const row of completionsResult.data ?? []) {
-    ;(completions[row.habit_id] ??= []).push(row.day)
+    ;(completions[row.habit_id] ??= {})[row.day] = row.completed_count
   }
 
   const error = habitsResult.error ?? completionsResult.error
 
   return (
     <AppShell email={user.email}>
-      <TodayStamp serverToday={serverToday} />
-
       <HabitsPanel
         habits={habitsResult.data ?? []}
         completions={completions}

@@ -4,37 +4,38 @@ import * as React from "react"
 import { Flame, Plus, Trash2 } from "lucide-react"
 
 import {
+  advanceHabit,
   createHabit,
   deleteHabit,
-  toggleHabit,
+  updateHabit,
   type ActionResult,
 } from "@/lib/actions/habits"
 import type { Habit, HabitCategory } from "@/lib/database.types"
 import {
   CATEGORY_META,
   categoryMeta,
-  DEFAULT_CATEGORY,
+  computeScore,
   deriveHabit,
+  EMPTY_DRAFT,
   habitCategory,
   HABIT_CATEGORIES,
+  nextCount,
+  type CompletionMap,
   type DayKey,
+  type HabitDraft,
   type HabitView,
 } from "@/lib/habits"
+import { CitrinScore } from "@/components/citrin-score"
+import { HabitDialog } from "@/components/habit-dialog"
 import { MonthGraph } from "@/components/month-graph"
+import { TodayStamp } from "@/components/today-stamp"
 import { useLocalToday } from "@/components/use-local-today"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
-import { cn } from "@/lib/utils"
-
-/** Completion days keyed by habit id. */
-export type CompletionMap = Record<string, DayKey[]>
-
-/** A colour tint that stays legible in both themes. */
-function tint(color: string, percent: number) {
-  return `color-mix(in oklab, ${color} ${percent}%, transparent)`
-}
+import { cn, tint } from "@/lib/utils"
 
 /* -------------------------------------------------------------------------- */
 /*                              Optimistic state                              */
@@ -44,23 +45,52 @@ type PanelData = { habits: Habit[]; completions: CompletionMap }
 
 type OptimisticAction =
   | { type: "create"; habit: Habit }
-  | { type: "toggle"; id: string; day: DayKey }
+  | { type: "update"; habit: Habit }
+  | { type: "advance"; id: string; day: DayKey; target: number }
   | { type: "delete"; id: string }
+
+/**
+ * Mirrors the database trigger: one keystone per category, last write wins.
+ * Without this the UI would show two keystones until the server responded.
+ */
+function demoteRivals(habits: Habit[], promoted: Habit): Habit[] {
+  if (!promoted.is_keystone) return habits
+
+  return habits.map((habit) =>
+    habit.id !== promoted.id &&
+    habit.is_keystone &&
+    habit.category === promoted.category
+      ? { ...habit, is_keystone: false }
+      : habit
+  )
+}
 
 function applyAction(state: PanelData, action: OptimisticAction): PanelData {
   switch (action.type) {
     case "create":
-      return { ...state, habits: [...state.habits, action.habit] }
+      return {
+        ...state,
+        habits: [...demoteRivals(state.habits, action.habit), action.habit],
+      }
 
-    case "toggle": {
-      const current = state.completions[action.id] ?? []
-      const next = current.includes(action.day)
-        ? current.filter((day) => day !== action.day)
-        : [...current, action.day]
+    case "update":
+      return {
+        ...state,
+        habits: demoteRivals(state.habits, action.habit).map((habit) =>
+          habit.id === action.habit.id ? action.habit : habit
+        ),
+      }
+
+    case "advance": {
+      const counts = { ...(state.completions[action.id] ?? {}) }
+      const next = nextCount(counts[action.day] ?? 0, action.target)
+
+      if (next === 0) delete counts[action.day]
+      else counts[action.day] = next
 
       return {
         ...state,
-        completions: { ...state.completions, [action.id]: next },
+        completions: { ...state.completions, [action.id]: counts },
       }
     }
 
@@ -73,6 +103,22 @@ function applyAction(state: PanelData, action: OptimisticAction): PanelData {
         completions,
       }
     }
+  }
+}
+
+function optimisticHabit(draft: HabitDraft): Habit {
+  return {
+    id: `optimistic:${crypto.randomUUID()}`,
+    user_id: "",
+    name: draft.name,
+    category: draft.category,
+    is_keystone: draft.isKeystone,
+    reason: draft.reason || null,
+    target_count: draft.targetCount,
+    created_at: new Date().toISOString(),
+    completed_today: false,
+    streak_count: 0,
+    last_completed_at: null,
   }
 }
 
@@ -100,10 +146,16 @@ export function HabitsPanel({
   const [, startTransition] = React.useTransition()
   const [actionError, setActionError] = React.useState<string | null>(null)
 
+  // null while closed. Mount-on-open means the form always starts from the
+  // right row without an effect to resynchronise it.
+  const [editing, setEditing] = React.useState<{ habit: Habit | null } | null>(
+    null
+  )
+
   const { today, tzOffset } = useLocalToday(serverToday)
 
   const views: HabitView[] = optimistic.habits.map((habit) =>
-    deriveHabit(habit, optimistic.completions[habit.id] ?? [], today, tzOffset)
+    deriveHabit(habit, optimistic.completions[habit.id] ?? {}, today, tzOffset)
   )
 
   function run(
@@ -117,54 +169,80 @@ export function HabitsPanel({
     })
   }
 
-  function onCreate(name: string, category: HabitCategory) {
-    run(
-      {
-        type: "create",
-        habit: {
-          id: `optimistic:${crypto.randomUUID()}`,
-          user_id: "",
-          name,
-          category,
-          created_at: new Date().toISOString(),
-          completed_today: false,
-          streak_count: 0,
-          last_completed_at: null,
-        },
-      },
-      () => createHabit(name, category)
+  function onCreate(draft: HabitDraft) {
+    run({ type: "create", habit: optimisticHabit(draft) }, () =>
+      createHabit(draft)
     )
   }
 
-  function onToggle(id: string) {
-    run({ type: "toggle", id, day: today }, () => toggleHabit(id, tzOffset))
+  function onUpdate(habit: Habit, draft: HabitDraft) {
+    run(
+      {
+        type: "update",
+        habit: {
+          ...habit,
+          name: draft.name,
+          category: draft.category,
+          is_keystone: draft.isKeystone,
+          reason: draft.reason || null,
+          target_count: draft.targetCount,
+        },
+      },
+      () => updateHabit(habit.id, draft)
+    )
+  }
+
+  function onAdvance(view: HabitView) {
+    run({ type: "advance", id: view.id, day: today, target: view.target }, () =>
+      advanceHabit(view.id, tzOffset)
+    )
   }
 
   function onDelete(id: string) {
     run({ type: "delete", id }, () => deleteHabit(id))
   }
 
+  const keystones: Partial<Record<HabitCategory, Habit>> = {}
+  for (const habit of optimistic.habits) {
+    if (habit.is_keystone) keystones[habitCategory(habit.category)] = habit
+  }
+
   const groups = HABIT_CATEGORIES.map((category) => ({
     category,
-    items: views.filter((view) => habitCategory(view.category) === category),
+    // The keystone leads its column; everything else keeps creation order.
+    items: views
+      .filter((view) => habitCategory(view.category) === category)
+      .sort((a, b) => Number(b.is_keystone) - Number(a.is_keystone)),
   }))
 
   const error = loadError ?? actionError
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-2">
-        <HabitComposer onCreate={onCreate} />
+      <header className="flex flex-wrap items-end justify-between gap-6 border-b border-border pb-6">
+        <TodayStamp serverToday={serverToday} />
+        <CitrinScore breakdown={computeScore(views)} />
+      </header>
 
-        {error ? (
-          <p role="alert" className="text-xs text-destructive">
-            {error}
-          </p>
-        ) : null}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <Button
+          type="button"
+          className="h-10 px-4"
+          onClick={() => setEditing({ habit: null })}
+        >
+          <Plus data-icon="inline-start" />
+          New habit
+        </Button>
 
         {views.length === 0 ? (
           <p className="text-xs text-muted-foreground">
             No habits yet. Start sharpening.
+          </p>
+        ) : null}
+
+        {error ? (
+          <p role="alert" className="text-xs text-destructive">
+            {error}
           </p>
         ) : null}
       </div>
@@ -176,120 +254,25 @@ export function HabitsPanel({
             key={group.category}
             category={group.category}
             items={group.items}
-            onToggle={onToggle}
+            onCreate={onCreate}
+            onAdvance={onAdvance}
+            onEdit={(habit) => setEditing({ habit })}
             onDelete={onDelete}
           />
         ))}
       </div>
-    </div>
-  )
-}
 
-/* -------------------------------------------------------------------------- */
-/*                                  Composer                                  */
-/* -------------------------------------------------------------------------- */
-
-function HabitComposer({
-  onCreate,
-}: {
-  onCreate: (name: string, category: HabitCategory) => void
-}) {
-  const [value, setValue] = React.useState("")
-  const [category, setCategory] =
-    React.useState<HabitCategory>(DEFAULT_CATEGORY)
-
-  function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-
-    const name = value.trim()
-    if (!name) return
-
-    onCreate(name, category)
-    setValue("")
-  }
-
-  return (
-    <form
-      onSubmit={handleSubmit}
-      className="flex w-full max-w-3xl flex-col gap-2 md:flex-row md:items-center"
-    >
-      <Input
-        value={value}
-        onChange={(event) => setValue(event.target.value)}
-        placeholder="Define a habit…"
-        aria-label="New habit"
-        autoComplete="off"
-        maxLength={120}
-        className="h-10 rounded-lg border-border bg-card/60 px-3.5 transition-colors hover:border-foreground/20 md:flex-1 dark:bg-card/60"
-      />
-
-      <CategoryPicker
-        value={category}
-        onChange={setCategory}
-        className="md:w-[19rem]"
-      />
-
-      <Button
-        type="submit"
-        disabled={!value.trim()}
-        className="h-10 shrink-0 px-4 transition-colors"
-      >
-        <Plus data-icon="inline-start" />
-        Add
-      </Button>
-    </form>
-  )
-}
-
-function CategoryPicker({
-  value,
-  onChange,
-  className,
-}: {
-  value: HabitCategory
-  onChange: (category: HabitCategory) => void
-  className?: string
-}) {
-  return (
-    <div
-      role="radiogroup"
-      aria-label="Habit category"
-      className={cn(
-        "grid h-10 grid-cols-4 gap-1 rounded-lg border border-border bg-card/40 p-1",
-        className
-      )}
-    >
-      {HABIT_CATEGORIES.map((category) => {
-        const meta = CATEGORY_META[category]
-        const active = category === value
-
-        return (
-          <button
-            key={category}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            title={meta.blurb}
-            onClick={() => onChange(category)}
-            style={
-              active
-                ? {
-                    backgroundColor: tint(meta.color, 16),
-                    boxShadow: `inset 0 0 0 1px ${tint(meta.color, 40)}`,
-                  }
-                : undefined
-            }
-            className={cn(
-              "rounded-md px-2 font-mono text-[0.6rem] tracking-[0.18em] uppercase transition-colors",
-              active
-                ? "text-foreground"
-                : "text-muted-foreground hover:text-foreground"
-            )}
-          >
-            {meta.label}
-          </button>
-        )
-      })}
+      {editing ? (
+        <HabitDialog
+          habit={editing.habit}
+          keystones={keystones}
+          onClose={() => setEditing(null)}
+          onSubmit={(draft) => {
+            if (editing.habit) onUpdate(editing.habit, draft)
+            else onCreate(draft)
+          }}
+        />
+      ) : null}
     </div>
   )
 }
@@ -301,12 +284,16 @@ function CategoryPicker({
 function CategoryColumn({
   category,
   items,
-  onToggle,
+  onCreate,
+  onAdvance,
+  onEdit,
   onDelete,
 }: {
   category: HabitCategory
   items: HabitView[]
-  onToggle: (id: string) => void
+  onCreate: (draft: HabitDraft) => void
+  onAdvance: (view: HabitView) => void
+  onEdit: (habit: Habit) => void
   onDelete: (id: string) => void
 }) {
   const meta = CATEGORY_META[category]
@@ -352,7 +339,7 @@ function CategoryColumn({
 
       <div className="divide-y divide-border border-t border-border">
         {items.length === 0 ? (
-          <p className="px-3.5 py-10 text-center font-mono text-[0.65rem] tracking-wider text-muted-foreground/50 lowercase">
+          <p className="px-3.5 py-7 text-center font-mono text-[0.65rem] tracking-wider text-muted-foreground/50 lowercase">
             {meta.blurb}
           </p>
         ) : (
@@ -360,13 +347,97 @@ function CategoryColumn({
             <HabitItem
               key={view.id}
               habit={view}
-              onToggle={onToggle}
+              onAdvance={onAdvance}
+              onEdit={onEdit}
               onDelete={onDelete}
             />
           ))
         )}
       </div>
+
+      <div className="border-t border-border p-2">
+        <QuickAdd category={category} onCreate={onCreate} />
+      </div>
     </Card>
+  )
+}
+
+/**
+ * The dashed call-to-action at the foot of a column. Opens in place rather
+ * than through the dialog, because the common case is a plain habit with a
+ * name — everything else has a default worth keeping.
+ */
+function QuickAdd({
+  category,
+  onCreate,
+}: {
+  category: HabitCategory
+  onCreate: (draft: HabitDraft) => void
+}) {
+  const [open, setOpen] = React.useState(false)
+  const [value, setValue] = React.useState("")
+
+  const meta = CATEGORY_META[category]
+
+  // Traced in the category's own hue, held back at rest and brought up to full
+  // strength on hover.
+  const palette = {
+    "--edge": tint(meta.color, 35),
+    "--edge-strong": tint(meta.color, 75),
+    "--wash": tint(meta.color, 8),
+    "--ink": tint(meta.color, 75),
+  } as React.CSSProperties
+
+  function close() {
+    setOpen(false)
+    setValue("")
+  }
+
+  function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+
+    const name = value.trim()
+    if (!name) return
+
+    onCreate({ ...EMPTY_DRAFT, name, category })
+    setValue("")
+  }
+
+  if (!open) {
+    return (
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        style={palette}
+        className="flex w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-(--edge) px-2 py-2.5 text-center font-mono text-[0.6rem] leading-tight tracking-[0.08em] text-(--ink) uppercase transition-colors hover:border-(--edge-strong) hover:bg-(--wash) hover:text-(--edge-strong) focus-visible:border-(--edge-strong) focus-visible:ring-3 focus-visible:ring-ring/50"
+      >
+        <Plus className="size-3 shrink-0" />
+        Track new {meta.label} habit
+      </button>
+    )
+  }
+
+  return (
+    <form onSubmit={handleSubmit} style={palette}>
+      <Input
+        autoFocus
+        value={value}
+        onChange={(event) => setValue(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") close()
+        }}
+        // Clicking away from an untouched field is a cancel; a half-typed one
+        // stays put so a stray click doesn't lose the text.
+        onBlur={() => {
+          if (!value.trim()) close()
+        }}
+        placeholder={`New ${meta.label.toLowerCase()} habit…`}
+        aria-label={`Track new ${meta.label} habit`}
+        autoComplete="off"
+        maxLength={120}
+        className="h-9 rounded-md border-(--edge) bg-card/60 px-2.5 text-sm transition-colors hover:border-(--edge-strong) focus-visible:border-(--edge-strong) dark:bg-card/60"
+      />
+    </form>
   )
 }
 
@@ -376,44 +447,76 @@ function CategoryColumn({
 
 function HabitItem({
   habit,
-  onToggle,
+  onAdvance,
+  onEdit,
   onDelete,
 }: {
   habit: HabitView
-  onToggle: (id: string) => void
+  onAdvance: (view: HabitView) => void
+  onEdit: (habit: Habit) => void
   onDelete: (id: string) => void
 }) {
   // Rows still being created upstream have no real id to act on yet.
   const pending = habit.id.startsWith("optimistic:")
   const color = categoryMeta(habit.category).color
 
+  const palette = {
+    "--edge": tint(color, 70),
+    "--wash": tint(color, 5),
+    "--ink": tint(color, 85),
+  } as React.CSSProperties
+
   return (
     <div
+      style={palette}
       className={cn(
-        "group/habit px-3.5 py-3 transition-colors hover:bg-foreground/[0.025]",
+        "group/habit relative px-3.5 py-3 transition-colors hover:bg-foreground/[0.025]",
+        habit.is_keystone && "bg-(--wash)",
         pending && "opacity-60"
       )}
     >
-      <div className="flex items-center gap-2.5">
-        <Checkbox
-          checked={habit.doneToday}
-          disabled={pending}
-          onCheckedChange={() => onToggle(habit.id)}
-          aria-label={`Mark ${habit.name} complete for today`}
-          // The checkbox paints itself with --primary; rebinding it here tints
-          // the tick to the habit's category without forking the component.
-          style={{ "--primary": color } as React.CSSProperties}
-          className="size-[1.125rem] shrink-0 rounded-[5px] transition-colors"
-        />
-
+      {habit.is_keystone ? (
         <span
+          aria-hidden
+          className="absolute inset-y-0 left-0 w-0.5 bg-(--edge)"
+        />
+      ) : null}
+
+      <div className="flex items-center gap-2.5">
+        {/* Fixed width so names line up whether the control is a box or a counter. */}
+        <span className="flex w-9 shrink-0 items-center">
+          {habit.target > 1 ? (
+            <RepCounter
+              habit={habit}
+              disabled={pending}
+              onAdvance={onAdvance}
+            />
+          ) : (
+            <Checkbox
+              checked={habit.doneToday}
+              disabled={pending}
+              onCheckedChange={() => onAdvance(habit)}
+              aria-label={`Mark ${habit.name} complete for today`}
+              // The checkbox paints itself with --primary; rebinding it here
+              // tints the tick to the category without forking the component.
+              style={{ "--primary": color } as React.CSSProperties}
+              className="size-[1.125rem] rounded-[5px] transition-colors"
+            />
+          )}
+        </span>
+
+        <button
+          type="button"
+          disabled={pending}
+          onClick={() => onEdit(habit)}
+          title={`Edit ${habit.name}`}
           className={cn(
-            "min-w-0 flex-1 truncate text-sm transition-colors",
+            "min-w-0 flex-1 truncate text-left text-sm transition-colors hover:text-primary",
             habit.doneToday ? "text-muted-foreground" : "text-foreground"
           )}
         >
           {habit.name}
-        </span>
+        </button>
 
         <span
           title={`${habit.streak}-day streak`}
@@ -438,9 +541,32 @@ function HabitItem({
         </Button>
       </div>
 
+      {habit.is_keystone || habit.reason ? (
+        <div className="mt-2 flex items-center gap-1.5">
+          {habit.is_keystone ? (
+            <Badge
+              variant="outline"
+              className="h-4 shrink-0 border-(--edge) px-1.5 font-mono text-[0.5rem] tracking-[0.14em] text-(--ink) uppercase"
+            >
+              Keystone
+            </Badge>
+          ) : null}
+
+          {habit.reason ? (
+            <span
+              title={habit.reason}
+              className="min-w-0 flex-1 truncate text-[0.7rem] text-muted-foreground"
+            >
+              {habit.reason}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
       <div className="mt-2.5 flex items-end gap-2">
         <MonthGraph
           cells={habit.cells}
+          target={habit.target}
           color={color}
           label={`${habit.name}: ${habit.monthDone} of ${habit.monthTracked} days completed this month`}
           className="min-w-0 flex-1"
@@ -450,5 +576,44 @@ function HabitItem({
         </span>
       </div>
     </div>
+  )
+}
+
+/** Multi-rep habits get a counter instead of a box: tap to advance, tap past
+ * the target to clear the day. */
+function RepCounter({
+  habit,
+  disabled,
+  onAdvance,
+}: {
+  habit: HabitView
+  disabled: boolean
+  onAdvance: (view: HabitView) => void
+}) {
+  const color = categoryMeta(habit.category).color
+
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={() => onAdvance(habit)}
+      aria-label={`${habit.name}: ${habit.count} of ${habit.target} today. Log one more.`}
+      title={
+        habit.doneToday
+          ? "Target met — tap to clear today"
+          : `${habit.count} of ${habit.target} today`
+      }
+      style={{
+        borderColor: habit.doneToday ? color : tint(color, 45),
+        backgroundColor: habit.doneToday ? color : "transparent",
+        color: habit.doneToday ? "var(--primary-foreground)" : undefined,
+      }}
+      className={cn(
+        "flex h-[1.125rem] w-9 items-center justify-center rounded-[5px] border font-mono text-[0.6rem] tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+        !habit.doneToday && "text-muted-foreground hover:text-foreground"
+      )}
+    >
+      {habit.count}/{habit.target}
+    </button>
   )
 }

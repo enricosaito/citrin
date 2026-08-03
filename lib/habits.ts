@@ -67,6 +67,12 @@ export function categoryMeta(value: unknown) {
  */
 export type DayKey = string
 
+/** Repetitions logged per day, for one habit. Absent day means zero. */
+export type DayCounts = Record<DayKey, number>
+
+/** Every habit's history, keyed by habit id. */
+export type CompletionMap = Record<string, DayCounts>
+
 /** Offsets range from -720 to +840 in the real world; anything else is junk. */
 export function normalizeTzOffset(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return 0
@@ -164,17 +170,97 @@ export function formatShortDate(day: DayKey): string {
 }
 
 /* -------------------------------------------------------------------------- */
+/*                              Drafts and limits                             */
+/* -------------------------------------------------------------------------- */
+
+export const MAX_NAME_LENGTH = 120
+export const MAX_REASON_LENGTH = 280
+export const MAX_TARGET_COUNT = 50
+
+/** What the create/edit form produces. Mirrors the column constraints. */
+export type HabitDraft = {
+  name: string
+  category: HabitCategory
+  targetCount: number
+  isKeystone: boolean
+  /** Empty string means "no reason", which the row stores as NULL. */
+  reason: string
+}
+
+export const EMPTY_DRAFT: HabitDraft = {
+  name: "",
+  category: DEFAULT_CATEGORY,
+  targetCount: 1,
+  isKeystone: false,
+  reason: "",
+}
+
+export function draftFromHabit(habit: Habit): HabitDraft {
+  return {
+    name: habit.name,
+    category: habitCategory(habit.category),
+    targetCount: habit.target_count,
+    isKeystone: habit.is_keystone,
+    reason: habit.reason ?? "",
+  }
+}
+
+export function normalizeDraft(draft: HabitDraft): HabitDraft {
+  return {
+    name: draft.name.trim(),
+    category: habitCategory(draft.category),
+    targetCount: Math.trunc(
+      Math.min(Math.max(draft.targetCount || 1, 1), MAX_TARGET_COUNT)
+    ),
+    isKeystone: Boolean(draft.isKeystone),
+    reason: draft.reason.trim(),
+  }
+}
+
+/**
+ * The single source of validation truth, so the form and the server action
+ * can't drift apart. Returns a message, or null when the draft is sound.
+ */
+export function validateDraft(draft: HabitDraft): string | null {
+  const { name, reason, isKeystone, targetCount } = normalizeDraft(draft)
+
+  if (!name) return "Name the habit first."
+  if (name.length > MAX_NAME_LENGTH) {
+    return `Keep the name under ${MAX_NAME_LENGTH} characters.`
+  }
+  if (reason.length > MAX_REASON_LENGTH) {
+    return `Keep the reason under ${MAX_REASON_LENGTH} characters.`
+  }
+  if (isKeystone && !reason) {
+    return "A keystone habit needs a reason. Why does this one matter?"
+  }
+  if (targetCount < 1 || targetCount > MAX_TARGET_COUNT) {
+    return `Target must be between 1 and ${MAX_TARGET_COUNT} a day.`
+  }
+
+  return null
+}
+
+/* -------------------------------------------------------------------------- */
 /*                              Derived habit view                            */
 /* -------------------------------------------------------------------------- */
 
 export type HabitView = Habit & {
-  /** Completed on the user's *current* local day. */
+  /** Repetitions logged on the user's *current* local day. */
+  count: number
+  /** Repetitions that count as done. */
+  target: number
+  /** `count / target`, clamped to 1. */
+  ratio: number
+  /** Target met today. */
   doneToday: boolean
   /** Consecutive days ending today (or yesterday, if today is still open). */
   streak: number
+  /** Points this habit is worth when its target is met. */
+  weight: number
   /** Every day of the current month, in order. */
   cells: MonthCell[]
-  /** Days ticked this month. */
+  /** Days this month that met the target. */
   monthDone: number
   /** Days this month the habit has existed and is not in the future. */
   monthTracked: number
@@ -182,10 +268,25 @@ export type HabitView = Habit & {
 
 export type MonthCell = {
   day: DayKey
+  count: number
+  /** Target met. */
   done: boolean
+  /** Some reps logged, but short of the target. */
+  partial: boolean
   isToday: boolean
   /** Beyond today, or before the habit existed — never a miss. */
   inactive: boolean
+}
+
+/** The days whose logged reps reached the target. */
+export function completedDays(counts: DayCounts, target: number): Set<DayKey> {
+  const days = new Set<DayKey>()
+
+  for (const [day, count] of Object.entries(counts)) {
+    if (count >= target) days.add(day)
+  }
+
+  return days
 }
 
 /**
@@ -209,36 +310,53 @@ export function computeStreak(
 }
 
 export function buildMonth(
-  days: ReadonlySet<DayKey>,
+  counts: DayCounts,
+  target: number,
   today: DayKey,
   createdDay: DayKey
 ): MonthCell[] {
-  return monthDays(today).map((day) => ({
-    day,
-    done: days.has(day),
-    isToday: day === today,
-    inactive: day > today || day < createdDay,
-  }))
+  return monthDays(today).map((day) => {
+    const count = counts[day] ?? 0
+
+    return {
+      day,
+      count,
+      done: count >= target,
+      partial: count > 0 && count < target,
+      isToday: day === today,
+      inactive: day > today || day < createdDay,
+    }
+  })
 }
 
 export function deriveHabit(
   habit: Habit,
-  completions: readonly DayKey[],
+  counts: DayCounts,
   today: DayKey,
   tzOffset: number
 ): HabitView {
-  const days = new Set(completions)
+  const target = Math.max(habit.target_count, 1)
+  const count = counts[today] ?? 0
   const createdDay = localDayKey(new Date(habit.created_at), tzOffset)
-  const cells = buildMonth(days, today, createdDay)
+  const cells = buildMonth(counts, target, today, createdDay)
 
   return {
     ...habit,
-    doneToday: days.has(today),
-    streak: computeStreak(days, today),
+    count,
+    target,
+    ratio: Math.min(count / target, 1),
+    doneToday: count >= target,
+    streak: computeStreak(completedDays(counts, target), today),
+    weight: habitWeight(habit),
     cells,
     monthDone: cells.filter((cell) => cell.done).length,
     monthTracked: cells.filter((cell) => !cell.inactive).length,
   }
+}
+
+/** One tap forward. Reaching the target and tapping again clears the day. */
+export function nextCount(current: number, target: number): number {
+  return current >= target ? 0 : current + 1
 }
 
 /**
@@ -247,14 +365,77 @@ export function deriveHabit(
  * in — still has something honest to paint.
  */
 export function mirrorColumns(
-  days: ReadonlySet<DayKey>,
+  counts: DayCounts,
+  target: number,
   today: DayKey
 ): Pick<Habit, "completed_today" | "streak_count" | "last_completed_at"> {
+  const days = completedDays(counts, target)
   const latest = [...days].sort().at(-1) ?? null
 
   return {
     completed_today: days.has(today),
     streak_count: computeStreak(days, today),
     last_completed_at: latest ? `${latest}T12:00:00.000Z` : null,
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*                                Citrin Score                                */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * A keystone is the one habit in its category that moves everything else, so
+ * it carries three times the weight. The ratio matters more than the numbers:
+ * clearing all four keystones and nothing else already puts the day past 50 on
+ * a typical roster, which is the behaviour we want to reward.
+ */
+export const KEYSTONE_WEIGHT = 3
+export const NORMAL_WEIGHT = 1
+
+export function habitWeight(habit: Pick<Habit, "is_keystone">): number {
+  return habit.is_keystone ? KEYSTONE_WEIGHT : NORMAL_WEIGHT
+}
+
+export type ScoreBreakdown = {
+  /** 0–100, rounded. */
+  score: number
+  earnedPoints: number
+  possiblePoints: number
+  /** Habits whose target was met. */
+  completed: number
+  total: number
+}
+
+/**
+ * Multi-rep habits earn proportionally: two of three reps on a keystone is
+ * worth 2 of its 3 points. Partial credit reduces to the plain binary case
+ * whenever the target is 1, and it beats all-or-nothing at reflecting a day
+ * that was most of the way there.
+ */
+export function computeScore(views: readonly HabitView[]): ScoreBreakdown {
+  let earnedPoints = 0
+  let possiblePoints = 0
+  let completed = 0
+
+  for (const view of views) {
+    possiblePoints += view.weight
+    earnedPoints += view.weight * view.ratio
+    if (view.doneToday) completed += 1
+  }
+
+  const score =
+    possiblePoints === 0
+      ? 0
+      : Math.min(
+          Math.max(Math.round((earnedPoints / possiblePoints) * 100), 0),
+          100
+        )
+
+  return {
+    score,
+    earnedPoints: Math.round(earnedPoints * 10) / 10,
+    possiblePoints,
+    completed,
+    total: views.length,
   }
 }
