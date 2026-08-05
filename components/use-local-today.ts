@@ -2,7 +2,7 @@
 
 import * as React from "react"
 
-import { localDayKey, type DayKey } from "@/lib/habits"
+import { activeDayKey, localDayKey, type DayKey } from "@/lib/habits"
 
 const noopSubscribe = () => () => {}
 
@@ -12,9 +12,12 @@ const noopSubscribe = () => () => {}
  * passes always agree — then swaps in the real local day on the next render.
  */
 export function useLocalToday(serverToday: DayKey): {
+  /** The Citrin day: what "today" means under the 04:00 rule. */
   today: DayKey
   tzOffset: number
   hydrated: boolean
+  /** True between midnight and 04:00, when today is still yesterday's date. */
+  carryover: boolean
 } {
   const hydrated = React.useSyncExternalStore(
     noopSubscribe,
@@ -22,10 +25,18 @@ export function useLocalToday(serverToday: DayKey): {
     () => false
   )
 
-  if (!hydrated) return { today: serverToday, tzOffset: 0, hydrated }
+  if (!hydrated) {
+    return { today: serverToday, tzOffset: 0, hydrated, carryover: false }
+  }
 
   const now = new Date()
   const tzOffset = now.getTimezoneOffset()
+  const today = activeDayKey(now, tzOffset)
 
-  return { today: localDayKey(now, tzOffset), tzOffset, hydrated }
+  return {
+    today,
+    tzOffset,
+    hydrated,
+    carryover: today !== localDayKey(now, tzOffset),
+  }
 }

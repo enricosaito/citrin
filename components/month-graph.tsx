@@ -18,20 +18,19 @@ export function MonthGraph({
   cells,
   target,
   color,
-  label,
   className,
 }: {
   cells: MonthCell[]
   target: number
   /** A CSS colour — the habit's category hue. */
   color: string
-  label: string
   className?: string
 }) {
   return (
     <div
-      role="img"
-      aria-label={label}
+      // Decorative: the control wrapping this carries the accessible summary,
+      // and the readable version of the month lives in the history dialog.
+      aria-hidden
       // A tight gap keeps the cells readable when four columns share the width.
       className={cn("grid gap-[2px]", className)}
       style={

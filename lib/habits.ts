@@ -73,16 +73,46 @@ export type DayCounts = Record<DayKey, number>
 /** Every habit's history, keyed by habit id. */
 export type CompletionMap = Record<string, DayCounts>
 
+/**
+ * A Citrin day doesn't end at midnight — it ends at 04:00 local. Work finished
+ * at 1am belongs to the night it came out of, not to the morning that happens
+ * to be on the clock.
+ */
+export const DAY_START_HOUR = 4
+const DAY_START_MS = DAY_START_HOUR * 3_600_000
+
 /** Offsets range from -720 to +840 in the real world; anything else is junk. */
 export function normalizeTzOffset(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return 0
   return Math.trunc(Math.min(Math.max(value, -900), 900))
 }
 
-/** The day the instant falls on, in the caller's local time. */
+/** The calendar day the instant falls on, in the caller's local time. */
 export function localDayKey(date: Date, tzOffsetMinutes: number): DayKey {
   const shifted = new Date(date.getTime() - tzOffsetMinutes * 60_000)
   return shifted.toISOString().slice(0, 10)
+}
+
+/**
+ * The Citrin day the instant belongs to. Between midnight and 04:00 this is
+ * still yesterday — winding the clock back four hours before asking for the
+ * calendar day is all the rule amounts to.
+ */
+export function activeDayKey(date: Date, tzOffsetMinutes: number): DayKey {
+  return localDayKey(new Date(date.getTime() - DAY_START_MS), tzOffsetMinutes)
+}
+
+/** Rejects malformed strings *and* impossible dates like `2026-02-31`. */
+export function isDayKey(value: unknown): value is DayKey {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false
+  }
+
+  const parsed = new Date(`${value}T00:00:00.000Z`)
+  return (
+    !Number.isNaN(parsed.getTime()) &&
+    parsed.toISOString().slice(0, 10) === value
+  )
 }
 
 /**
@@ -97,6 +127,19 @@ export function shiftDay(day: DayKey, delta: number): DayKey {
   return new Date(toUtcMidnight(day).getTime() + delta * DAY_MS)
     .toISOString()
     .slice(0, 10)
+}
+
+/** The first of the month `delta` months away. Anchors month navigation. */
+export function shiftMonth(day: DayKey, delta: number): DayKey {
+  const [year, month] = day.split("-").map(Number)
+  return new Date(Date.UTC(year, month - 1 + delta, 1))
+    .toISOString()
+    .slice(0, 10)
+}
+
+/** `2026-08` — the month two day keys have to share to be the same month. */
+export function monthKey(day: DayKey): string {
+  return day.slice(0, 7)
 }
 
 /** Every day in the month containing `day`, in order. */
@@ -246,6 +289,10 @@ export function validateDraft(draft: HabitDraft): string | null {
 /* -------------------------------------------------------------------------- */
 
 export type HabitView = Habit & {
+  /** The whole logged history, so past days stay editable. */
+  counts: DayCounts
+  /** The local day this habit came into existence, under the 04:00 rule. */
+  createdDay: DayKey
   /** Repetitions logged on the user's *current* local day. */
   count: number
   /** Repetitions that count as done. */
@@ -309,13 +356,19 @@ export function computeStreak(
   return streak
 }
 
+/**
+ * `anchor` picks the month; `today` and `createdDay` decide which of its days
+ * are real. Separating the two is what lets the history dialog page backwards
+ * through months the card itself never shows.
+ */
 export function buildMonth(
   counts: DayCounts,
   target: number,
+  anchor: DayKey,
   today: DayKey,
   createdDay: DayKey
 ): MonthCell[] {
-  return monthDays(today).map((day) => {
+  return monthDays(anchor).map((day) => {
     const count = counts[day] ?? 0
 
     return {
@@ -337,11 +390,13 @@ export function deriveHabit(
 ): HabitView {
   const target = Math.max(habit.target_count, 1)
   const count = counts[today] ?? 0
-  const createdDay = localDayKey(new Date(habit.created_at), tzOffset)
-  const cells = buildMonth(counts, target, today, createdDay)
+  const createdDay = activeDayKey(new Date(habit.created_at), tzOffset)
+  const cells = buildMonth(counts, target, today, today, createdDay)
 
   return {
     ...habit,
+    counts,
+    createdDay,
     count,
     target,
     ratio: Math.min(count / target, 1),

@@ -27,6 +27,7 @@ import {
 } from "@/lib/habits"
 import { CitrinScore } from "@/components/citrin-score"
 import { HabitDialog } from "@/components/habit-dialog"
+import { HabitHistoryDialog } from "@/components/habit-history-dialog"
 import { MonthGraph } from "@/components/month-graph"
 import { TodayStamp } from "@/components/today-stamp"
 import { useLocalToday } from "@/components/use-local-today"
@@ -152,11 +153,17 @@ export function HabitsPanel({
     null
   )
 
+  // The history dialog holds an id, not a snapshot, so the calendar it draws
+  // stays live as taps land optimistically.
+  const [historyId, setHistoryId] = React.useState<string | null>(null)
+
   const { today, tzOffset } = useLocalToday(serverToday)
 
   const views: HabitView[] = optimistic.habits.map((habit) =>
     deriveHabit(habit, optimistic.completions[habit.id] ?? {}, today, tzOffset)
   )
+
+  const historyView = views.find((view) => view.id === historyId) ?? null
 
   function run(
     optimisticAction: OptimisticAction,
@@ -192,9 +199,10 @@ export function HabitsPanel({
     )
   }
 
-  function onAdvance(view: HabitView) {
-    run({ type: "advance", id: view.id, day: today, target: view.target }, () =>
-      advanceHabit(view.id, tzOffset)
+  /** `day` defaults to today; the history dialog passes an earlier one. */
+  function onAdvance(view: HabitView, day: DayKey = today) {
+    run({ type: "advance", id: view.id, day, target: view.target }, () =>
+      advanceHabit(view.id, tzOffset, day)
     )
   }
 
@@ -257,6 +265,7 @@ export function HabitsPanel({
             onCreate={onCreate}
             onAdvance={onAdvance}
             onEdit={(habit) => setEditing({ habit })}
+            onHistory={(id) => setHistoryId(id)}
             onDelete={onDelete}
           />
         ))}
@@ -273,6 +282,15 @@ export function HabitsPanel({
           }}
         />
       ) : null}
+
+      {historyView ? (
+        <HabitHistoryDialog
+          habit={historyView}
+          today={today}
+          onAdvance={onAdvance}
+          onClose={() => setHistoryId(null)}
+        />
+      ) : null}
     </div>
   )
 }
@@ -287,6 +305,7 @@ function CategoryColumn({
   onCreate,
   onAdvance,
   onEdit,
+  onHistory,
   onDelete,
 }: {
   category: HabitCategory
@@ -294,6 +313,7 @@ function CategoryColumn({
   onCreate: (draft: HabitDraft) => void
   onAdvance: (view: HabitView) => void
   onEdit: (habit: Habit) => void
+  onHistory: (id: string) => void
   onDelete: (id: string) => void
 }) {
   const meta = CATEGORY_META[category]
@@ -349,6 +369,7 @@ function CategoryColumn({
               habit={view}
               onAdvance={onAdvance}
               onEdit={onEdit}
+              onHistory={onHistory}
               onDelete={onDelete}
             />
           ))
@@ -449,11 +470,13 @@ function HabitItem({
   habit,
   onAdvance,
   onEdit,
+  onHistory,
   onDelete,
 }: {
   habit: HabitView
   onAdvance: (view: HabitView) => void
   onEdit: (habit: Habit) => void
+  onHistory: (id: string) => void
   onDelete: (id: string) => void
 }) {
   // Rows still being created upstream have no real id to act on yet.
@@ -563,18 +586,26 @@ function HabitItem({
         </div>
       ) : null}
 
-      <div className="mt-2.5 flex items-end gap-2">
+      {/* The month strip doubles as the way in: the squares are too small to
+          tap individually, so the whole row opens a full calendar. */}
+      <button
+        type="button"
+        disabled={pending}
+        onClick={() => onHistory(habit.id)}
+        title={`${habit.name} — open the month to mark a day you missed`}
+        aria-label={`${habit.name}: ${habit.monthDone} of ${habit.monthTracked} days this month. Open history to mark past days.`}
+        className="-mx-1 mt-2.5 flex w-[calc(100%+0.5rem)] items-end gap-2 rounded-md px-1 py-1 transition-colors hover:bg-foreground/[0.04] focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+      >
         <MonthGraph
           cells={habit.cells}
           target={habit.target}
           color={color}
-          label={`${habit.name}: ${habit.monthDone} of ${habit.monthTracked} days completed this month`}
           className="min-w-0 flex-1"
         />
         <span className="shrink-0 font-mono text-[0.6rem] leading-none text-muted-foreground tabular-nums">
           {habit.monthDone}/{habit.monthTracked}
         </span>
-      </div>
+      </button>
     </div>
   )
 }

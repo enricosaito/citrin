@@ -1,7 +1,12 @@
 import { AppShell } from "@/components/app-shell"
 import { HabitsPanel } from "@/components/habits-panel"
 import { requireUser } from "@/lib/auth"
-import { HISTORY_WINDOW_DAYS, shiftDay, type CompletionMap } from "@/lib/habits"
+import {
+  activeDayKey,
+  HISTORY_WINDOW_DAYS,
+  shiftDay,
+  type CompletionMap,
+} from "@/lib/habits"
 import { createClient } from "@/lib/supabaseServer"
 
 export default async function Page() {
@@ -10,7 +15,7 @@ export default async function Page() {
 
   // The server can't know the visitor's timezone, so it renders in UTC and the
   // client corrects to the local day once it hydrates.
-  const serverToday = new Date().toISOString().slice(0, 10)
+  const serverToday = activeDayKey(new Date(), 0)
 
   /*
    * Two queries for the whole page, whatever the habit count — the score, the

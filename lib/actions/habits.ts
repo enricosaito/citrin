@@ -4,8 +4,9 @@ import { revalidatePath } from "next/cache"
 
 import { requireUser } from "@/lib/auth"
 import {
+  activeDayKey,
   HISTORY_WINDOW_DAYS,
-  localDayKey,
+  isDayKey,
   mirrorColumns,
   nextCount,
   normalizeDraft,
@@ -13,6 +14,7 @@ import {
   shiftDay,
   validateDraft,
   type DayCounts,
+  type DayKey,
   type HabitDraft,
 } from "@/lib/habits"
 import { createClient } from "@/lib/supabaseServer"
@@ -99,20 +101,34 @@ export async function deleteHabit(id: string): Promise<ActionResult> {
 }
 
 /**
- * Logs one repetition against the caller's *local* day, wrapping back to zero
- * once the target is met — so a single control both advances and clears.
+ * Logs one repetition against a day, wrapping back to zero once the target is
+ * met — so a single control both advances and clears.
+ *
+ * `dayInput` defaults to the caller's current Citrin day; passing an earlier
+ * one backfills a day that was lived but never logged. The bounds are checked
+ * here and not only in the UI, because a server action is a public endpoint.
  *
  * There's no separate daily reset: "done today" is a question about which
- * completion rows exist, so it answers itself the moment the date changes.
+ * completion rows exist, so it answers itself the moment the date turns.
  */
 export async function advanceHabit(
   id: string,
-  tzOffsetInput: number
+  tzOffsetInput: number,
+  dayInput?: DayKey
 ): Promise<ActionResult> {
   await requireUser()
 
   const tzOffset = normalizeTzOffset(tzOffsetInput)
-  const today = localDayKey(new Date(), tzOffset)
+  const today = activeDayKey(new Date(), tzOffset)
+  const day = dayInput ?? today
+  const earliest = shiftDay(today, -HISTORY_WINDOW_DAYS)
+
+  if (!isDayKey(day)) return { error: "That isn't a real date." }
+  if (day > today) return { error: "That day hasn't happened yet." }
+  if (day < earliest) {
+    return { error: `Only the last ${HISTORY_WINDOW_DAYS} days can be edited.` }
+  }
+
   const supabase = await createClient()
 
   // RLS turns this into the ownership check: someone else's habit reads back
@@ -130,7 +146,7 @@ export async function advanceHabit(
     .from("habit_completions")
     .select("day, completed_count")
     .eq("habit_id", id)
-    .gte("day", shiftDay(today, -HISTORY_WINDOW_DAYS))
+    .gte("day", earliest)
 
   if (readError) return { error: readError.message }
 
@@ -138,28 +154,30 @@ export async function advanceHabit(
   for (const row of rows ?? []) counts[row.day] = row.completed_count
 
   const target = Math.max(habit.target_count, 1)
-  const next = nextCount(counts[today] ?? 0, target)
+  const next = nextCount(counts[day] ?? 0, target)
 
   if (next === 0) {
     const { error } = await supabase
       .from("habit_completions")
       .delete()
       .eq("habit_id", id)
-      .eq("day", today)
+      .eq("day", day)
 
     if (error) return { error: error.message }
-    delete counts[today]
+    delete counts[day]
   } else {
     const { error } = await supabase
       .from("habit_completions")
       .upsert(
-        { habit_id: id, day: today, completed_count: next },
+        { habit_id: id, day, completed_count: next },
         { onConflict: "habit_id,day" }
       )
 
     if (error) return { error: error.message }
-    counts[today] = next
+    counts[day] = next
   }
+
+  // The mirror columns always describe *today*, whichever day was just edited.
 
   const { error: mirrorError } = await supabase
     .from("habits")

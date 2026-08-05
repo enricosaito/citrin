@@ -1,16 +1,20 @@
 import type { Habit } from "@/lib/database.types"
 import {
+  activeDayKey,
   buildMonth,
   completedDays,
   computeScore,
   computeStreak,
   deriveHabit,
+  isDayKey,
   KEYSTONE_WEIGHT,
+  localDayKey,
   mirrorColumns,
   monthDays,
   nextCount,
   normalizeDraft,
   shiftDay,
+  shiftMonth,
   validateDraft,
   type DayCounts,
   type HabitDraft,
@@ -56,6 +60,50 @@ eq("shift across month", shiftDay("2026-08-31", 1), "2026-09-01")
 eq("shift across year", shiftDay("2026-01-01", -1), "2025-12-31")
 eq("leap february", monthDays("2028-02-10").length, 29)
 eq("august length", monthDays(TODAY).length, 31)
+eq("month back across a year", shiftMonth("2026-01-14", -1), "2025-12-01")
+eq("month forward", shiftMonth("2026-08-31", 1), "2026-09-01")
+
+/* ---------------------- the day turns at 04:00, not midnight -------------- */
+// UTC throughout (offset 0), so the clock times below read literally.
+const at = (iso: string) => activeDayKey(new Date(iso), 0)
+
+eq("midday is its own day", at("2026-08-02T12:00:00Z"), "2026-08-02")
+eq("just before midnight", at("2026-08-02T23:59:00Z"), "2026-08-02")
+eq(
+  "one minute past midnight is still yesterday",
+  at("2026-08-03T00:01:00Z"),
+  "2026-08-02"
+)
+eq("3:59am is still yesterday", at("2026-08-03T03:59:00Z"), "2026-08-02")
+eq("4:00am starts the new day", at("2026-08-03T04:00:00Z"), "2026-08-03")
+eq(
+  "the late night still rolls the month",
+  at("2026-09-01T02:00:00Z"),
+  "2026-08-31"
+)
+eq(
+  "the calendar day disagrees before dawn",
+  localDayKey(new Date("2026-08-03T00:01:00Z"), 0),
+  "2026-08-03"
+)
+// A visitor at UTC-5 hits their own 4am five hours after a UTC visitor does.
+eq(
+  "timezones shift the boundary",
+  activeDayKey(new Date("2026-08-03T08:59:00Z"), 300),
+  "2026-08-02"
+)
+eq(
+  "and cross it on their own clock",
+  activeDayKey(new Date("2026-08-03T09:00:00Z"), 300),
+  "2026-08-03"
+)
+
+/* ------------------------------ day-key guard ----------------------------- */
+eq("a real date passes", isDayKey("2026-08-02"), true)
+eq("february 31st is rejected", isDayKey("2026-02-31"), false)
+eq("a partial date is rejected", isDayKey("2026-8-2"), false)
+eq("a timestamp is rejected", isDayKey("2026-08-02T00:00:00Z"), false)
+eq("a non-string is rejected", isDayKey(20260802), false)
 
 /* ------------------------------- rep counting ----------------------------- */
 eq("advance from zero", nextCount(0, 3), 1)
@@ -104,6 +152,7 @@ const cells = buildMonth(
   { "2026-08-01": 3, "2026-08-02": 1 },
   3,
   TODAY,
+  TODAY,
   "2026-07-15"
 )
 eq("grid length", cells.length, 31)
@@ -120,8 +169,39 @@ eq(
 eq("future day is inactive", cells[2].inactive, true)
 eq(
   "days before creation are not misses",
-  buildMonth({}, 1, TODAY, TODAY)[0].inactive,
+  buildMonth({}, 1, TODAY, TODAY, TODAY)[0].inactive,
   true
+)
+
+// A month the card never shows: every day is past, so every day is editable.
+const july = buildMonth(
+  { "2026-07-04": 1 },
+  1,
+  "2026-07-20",
+  TODAY,
+  "2026-06-01"
+)
+eq("an earlier month is fully in the past", july.length, 31)
+eq(
+  "no day of it is inactive",
+  july.some((cell) => cell.inactive),
+  false
+)
+eq("its logged day survives the move", july[3].done, true)
+eq(
+  "today is not in it",
+  july.some((cell) => cell.isToday),
+  false
+)
+
+// Backfilling yesterday revives a streak that today alone wouldn't reach.
+eq(
+  "a filled-in yesterday extends the run",
+  computeStreak(
+    completedDays({ "2026-07-31": 1, "2026-08-01": 1, "2026-08-02": 1 }, 1),
+    TODAY
+  ),
+  3
 )
 
 /* -------------------------------- the score ------------------------------- */
